@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+#
+# mkcbz — make a .cbz comic archive from a single image file or a folder of images.
+#
+# Usage:
+#   mkcbz <file-or-folder> [<file-or-folder> ...]
+#
+# For a folder, all top-level image files are bundled (in natural page order)
+# into "<FolderName>.cbz" next to the folder. For a single image, a one-page
+# "<ImageName>.cbz" is created next to it. A .cbz is just a ZIP of images.
+
+set -u
+
+# Recognized image extensions (lowercase). Matching is case-insensitive.
+IMAGE_EXTS="jpg jpeg png gif webp bmp tif tiff avif heic"
+
+# Build a case-insensitive find expression: \( -iname '*.jpg' -o -iname ... \)
+find_image_args=()
+for ext in $IMAGE_EXTS; do
+  find_image_args+=( -iname "*.${ext}" -o )
+done
+unset 'find_image_args[${#find_image_args[@]}-1]'  # drop trailing -o
+
+err() { printf 'mkcbz: %s\n' "$1" >&2; }
+
+is_image() {
+  local lower="${1##*.}"
+  lower="$(printf '%s' "$lower" | tr '[:upper:]' '[:lower:]')"
+  case " $IMAGE_EXTS " in
+    *" $lower "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Pick a non-clashing output path: "Name.cbz", then "Name 2.cbz", "Name 3.cbz"...
+unique_target() {
+  local base="$1"  # path without extension
+  local target="${base}.cbz"
+  local n=2
+  while [[ -e "$target" ]]; do
+    target="${base} ${n}.cbz"
+    ((n++))
+  done
+  printf '%s' "$target"
+}
+
+make_from_dir() {
+  local dir="$1"
+  dir="${dir%/}"
+  local parent name target
+  parent="$(cd "$dir/.." && pwd)" || { err "cannot access parent of '$dir'"; return 1; }
+  name="$(basename "$dir")"
+
+  # Collect top-level images, excluding hidden files, in natural (version) order.
+  local files=()
+  while IFS= read -r -d '' f; do
+    files+=( "$f" )
+  done < <(find "$dir" -maxdepth 1 -type f \! -name '.*' \( "${find_image_args[@]}" \) -print0 \
+            | sort -zV)
+
+  if [[ ${#files[@]} -eq 0 ]]; then
+    err "no images found in '$dir' — skipping"
+    return 1
+  fi
+
+  target="$(unique_target "${parent}/${name}")"
+
+  # -j junk paths (flat archive), -X strip extra metadata, -0 store (no recompress).
+  if zip -j -X -0 -q "$target" "${files[@]}"; then
+    printf 'Created %s (%d page(s))\n' "$target" "${#files[@]}"
+  else
+    err "failed to create '$target'"
+    return 1
+  fi
+}
+
+make_from_file() {
+  local file="$1"
+  if ! is_image "$file"; then
+    err "'$file' is not a recognized image — skipping"
+    return 1
+  fi
+  local dir base stem target
+  dir="$(cd "$(dirname "$file")" && pwd)" || { err "cannot access '$file'"; return 1; }
+  base="$(basename "$file")"
+  stem="${base%.*}"
+  target="$(unique_target "${dir}/${stem}")"
+
+  if zip -j -X -0 -q "$target" "$file"; then
+    printf 'Created %s (1 page)\n' "$target"
+  else
+    err "failed to create '$target'"
+    return 1
+  fi
+}
+
+main() {
+  if [[ $# -eq 0 ]]; then
+    err "usage: mkcbz <file-or-folder> [<file-or-folder> ...]"
+    return 2
+  fi
+
+  local rc=0
+  for path in "$@"; do
+    if [[ -d "$path" ]]; then
+      make_from_dir "$path" || rc=1
+    elif [[ -f "$path" ]]; then
+      make_from_file "$path" || rc=1
+    else
+      err "no such file or folder: '$path'"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+main "$@"
