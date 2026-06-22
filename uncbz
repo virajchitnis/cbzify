@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#
+# uncbz — extract a .cbz (or .zip) comic archive back into a folder of images.
+#
+# Usage:
+#   uncbz <file.cbz> [<file.cbz> ...]
+#
+# Each archive is extracted into "<ArchiveName>/" next to it (the inverse of
+# mkcbz). A .cbz is just a ZIP, so this unzips its contents — typically the
+# pages, plus any metadata the archive happened to carry.
+
+set -u
+
+err() { printf 'uncbz: %s\n' "$1" >&2; }
+
+# Accept .cbz primarily; also tolerate .zip and .cbr-renamed zips.
+is_archive() {
+  local lower="${1##*.}"
+  lower="$(printf '%s' "$lower" | tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    cbz|zip) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Pick a non-clashing output directory: "Name", then "Name 2", "Name 3"...
+unique_dir() {
+  local base="$1"
+  local target="$base"
+  local n=2
+  while [[ -e "$target" ]]; do
+    target="${base} ${n}"
+    ((n++))
+  done
+  printf '%s' "$target"
+}
+
+extract() {
+  local file="$1"
+  if ! is_archive "$file"; then
+    err "'$file' is not a .cbz/.zip archive — skipping"
+    return 1
+  fi
+  local dir base stem target
+  dir="$(cd "$(dirname "$file")" && pwd)" || { err "cannot access '$file'"; return 1; }
+  base="$(basename "$file")"
+  stem="${base%.*}"
+  target="$(unique_dir "${dir}/${stem}")"
+
+  mkdir -p "$target" || { err "cannot create '$target'"; return 1; }
+
+  # -j flattens any nested paths so you get a plain folder of pages; -o ok since
+  # the target dir is freshly made and unique.
+  if unzip -j -o -q "$file" -d "$target"; then
+    local count
+    count="$(find "$target" -maxdepth 1 -type f \! -name '.*' | wc -l | tr -d ' ')"
+    printf 'Extracted %s -> %s (%s file(s))\n' "$file" "$target" "$count"
+  else
+    err "failed to extract '$file'"
+    rmdir "$target" 2>/dev/null || true
+    return 1
+  fi
+}
+
+main() {
+  if [[ $# -eq 0 ]]; then
+    err "usage: uncbz <file.cbz> [<file.cbz> ...]"
+    return 2
+  fi
+
+  local rc=0
+  for path in "$@"; do
+    if [[ -f "$path" ]]; then
+      extract "$path" || rc=1
+    elif [[ -d "$path" ]]; then
+      err "'$path' is a folder, not an archive — skipping (did you mean mkcbz?)"
+      rc=1
+    else
+      err "no such file: '$path'"
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+main "$@"

@@ -5,26 +5,32 @@ Guidance for working in this repo.
 ## What this is
 
 macOS tooling to create `.cbz` comic files (ZIP archives of images) from a single image or a
-folder of images. Pure shell + built-in `zip` — no third-party dependencies.
+folder of images, and to extract a `.cbz` back into a folder of images. Pure shell + built-in
+`zip`/`unzip` — no third-party dependencies.
 
 ## Layout
 
-- `mkcbz` — the engine. All real logic lives here. A bash script that takes one or more paths and
-  makes one `.cbz` per argument, written next to the source.
-- `Make CBZ.workflow/` — Finder Quick Action bundle (Automator service). `Contents/document.wflow`
-  contains a `__MKCBZ__` placeholder that `install.sh` replaces with the absolute path to `mkcbz`.
-- `install.sh` — symlinks `mkcbz` onto `PATH` and installs the Quick Action to `~/Library/Services/`.
-  `./install.sh --uninstall` reverses both.
+- `mkcbz` — the make engine. Takes one or more paths and makes one `.cbz` per argument, next to the
+  source.
+- `uncbz` — the extract engine. Takes one or more `.cbz`/`.zip` files and unpacks each into a folder
+  named after it, next to the source. Mirrors `mkcbz` (per-argument loop, never-overwrite suffixing).
+- `Make CBZ.workflow/` and `Extract CBZ.workflow/` — Finder Quick Action bundles (Automator
+  services). Each `Contents/document.wflow` contains a placeholder (`__MKCBZ__` / `__UNCBZ__`) that
+  `install.sh` replaces with the absolute path to the matching script.
+- `install.sh` — for each tool, symlinks the command onto `PATH` and installs its Quick Action to
+  `~/Library/Services/`. The tool list lives in the `TOOLS` array; add a tool there to wire it up.
+  `./install.sh --uninstall` reverses everything.
 - `README.md` — user-facing docs.
 
 ## Behavior contract (keep these invariants)
 
-- **One `.cbz` per argument.** Multiple images → one archive each. Multiple folders → one archive
-  each (bundling that folder's images). This per-argument loop is the core UX — don't change it to
-  merge inputs.
-- Output is written **next to the source**, named after it (`Folder/` → `Folder.cbz`, `img.png` →
-  `img.cbz`).
-- **Never overwrite:** clashing names get a ` 2`, ` 3`, … suffix via `unique_target()`.
+- **One output per argument.** `mkcbz`: multiple images → one archive each; multiple folders → one
+  archive each. `uncbz`: multiple `.cbz` → one folder each. This per-argument loop is the core UX —
+  don't change it to merge inputs.
+- Output is written **next to the source**, named after it (`mkcbz`: `Folder/` → `Folder.cbz`,
+  `img.png` → `img.cbz`; `uncbz`: `Comic.cbz` → `Comic/`).
+- **Never overwrite:** clashing names get a ` 2`, ` 3`, … suffix (`unique_target()` in `mkcbz`,
+  `unique_dir()` in `uncbz`).
 - Folders include **top-level images only** (`find -maxdepth 1`), in **natural order**
   (`sort -zV`), skipping hidden files / `.DS_Store`.
 - Recognized extensions (case-insensitive) are listed in `IMAGE_EXTS` in `mkcbz`. Add new formats
@@ -38,9 +44,10 @@ folder of images. Pure shell + built-in `zip` — no third-party dependencies.
   expansions throughout. Don't introduce word-splitting on paths.
 - Keep it dependency-free (only system `zip`, `find`, `sort`).
 
-## Testing changes to `mkcbz`
+## Testing changes
 
 No test suite. Verify manually against a temp folder of numbered pages plus a `.DS_Store` and a
 non-image, and a single loose image. Check: page order is natural, junk excluded, overwrite suffixing
-works, and exit code is non-zero on failure. After touching the Quick Action, re-run `./install.sh`
-and `plutil -lint` the installed `document.wflow`.
+works, and exit code is non-zero on failure. The quickest end-to-end check is a round trip —
+`mkcbz` a folder, then `uncbz` the result and confirm the pages come back. After touching a Quick
+Action, re-run `./install.sh` and `plutil -lint` the installed `document.wflow`.

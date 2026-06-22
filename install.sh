@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# install.sh — install the `mkcbz` command and the "Make CBZ" Finder Quick Action.
+# install.sh — install the `mkcbz`/`uncbz` commands and their Finder Quick Actions.
 #
 # Run:  ./install.sh
 # Uninstall:  ./install.sh --uninstall
@@ -8,22 +8,26 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT_SRC="$REPO_DIR/mkcbz"
-WORKFLOW_SRC="$REPO_DIR/Make CBZ.workflow"
 SERVICES_DIR="$HOME/Library/Services"
-WORKFLOW_DST="$SERVICES_DIR/Make CBZ.workflow"
+CANDIDATE_BINDIRS=(/usr/local/bin /opt/homebrew/bin "$HOME/.local/bin")
 
-# Where the installed mkcbz lives (must be a stable absolute path for the Quick Action).
-INSTALL_BIN="$REPO_DIR/mkcbz"   # the command is symlinked to this canonical script
+# Each tool: command name | Quick Action bundle | placeholder token in the .wflow
+TOOLS=(
+  "mkcbz|Make CBZ.workflow|__MKCBZ__"
+  "uncbz|Extract CBZ.workflow|__UNCBZ__"
+)
 
 uninstall() {
-  echo "Removing Quick Action: $WORKFLOW_DST"
-  rm -rf "$WORKFLOW_DST"
-  for d in /usr/local/bin /opt/homebrew/bin "$HOME/.local/bin"; do
-    if [[ -L "$d/mkcbz" ]]; then
-      echo "Removing command: $d/mkcbz"
-      rm -f "$d/mkcbz"
-    fi
+  for entry in "${TOOLS[@]}"; do
+    IFS='|' read -r cmd wf _ <<<"$entry"
+    echo "Removing Quick Action: $SERVICES_DIR/$wf"
+    rm -rf "$SERVICES_DIR/$wf"
+    for d in "${CANDIDATE_BINDIRS[@]}"; do
+      if [[ -L "$d/$cmd" ]]; then
+        echo "Removing command: $d/$cmd"
+        rm -f "$d/$cmd"
+      fi
+    done
   done
   /System/Library/CoreServices/pbs -flush >/dev/null 2>&1 || true
   echo "Uninstalled."
@@ -34,11 +38,9 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   exit 0
 fi
 
-chmod +x "$SCRIPT_SRC"
-
-# --- 1. Install the terminal command (symlink into a PATH directory) ---------
+# Pick a writable PATH directory for the command symlinks.
 bindir=""
-for d in /usr/local/bin /opt/homebrew/bin "$HOME/.local/bin"; do
+for d in "${CANDIDATE_BINDIRS[@]}"; do
   if [[ -d "$d" && -w "$d" ]]; then bindir="$d"; break; fi
 done
 if [[ -z "$bindir" ]]; then
@@ -46,37 +48,49 @@ if [[ -z "$bindir" ]]; then
   mkdir -p "$bindir"
 fi
 
-ln -sf "$SCRIPT_SRC" "$bindir/mkcbz"
-echo "Installed command: $bindir/mkcbz -> $SCRIPT_SRC"
+mkdir -p "$SERVICES_DIR"
+
+for entry in "${TOOLS[@]}"; do
+  IFS='|' read -r cmd wf token <<<"$entry"
+  script_src="$REPO_DIR/$cmd"
+
+  # 1. Terminal command (symlink to the canonical script in this repo).
+  chmod +x "$script_src"
+  ln -sf "$script_src" "$bindir/$cmd"
+  echo "Installed command: $bindir/$cmd -> $script_src"
+
+  # 2. Finder Quick Action.
+  wf_dst="$SERVICES_DIR/$wf"
+  rm -rf "$wf_dst"
+  cp -R "$REPO_DIR/$wf" "$wf_dst"
+
+  # Inject the absolute script path into the workflow's shell command.
+  wflow="$wf_dst/Contents/document.wflow"
+  /usr/bin/sed -i '' "s|$token|${script_src//|/\\|}|g" "$wflow"
+
+  if ! /usr/bin/plutil -lint "$wflow" >/dev/null; then
+    echo "ERROR: generated workflow plist is invalid: $wflow" >&2
+    exit 1
+  fi
+  echo "Installed Quick Action: $wf_dst"
+done
+
+# Register the new services so they appear in Finder immediately.
+/System/Library/CoreServices/pbs -flush >/dev/null 2>&1 || true
+
 case ":$PATH:" in
   *":$bindir:"*) ;;
-  *) echo "NOTE: $bindir is not on your PATH. Add this to ~/.zshrc:"
+  *) echo
+     echo "NOTE: $bindir is not on your PATH. Add this to ~/.zshrc:"
      echo "      export PATH=\"$bindir:\$PATH\"" ;;
 esac
 
-# --- 2. Install the Finder Quick Action --------------------------------------
-mkdir -p "$SERVICES_DIR"
-rm -rf "$WORKFLOW_DST"
-cp -R "$WORKFLOW_SRC" "$WORKFLOW_DST"
+cat <<EOF
 
-# Inject the absolute mkcbz path into the workflow's shell command.
-wflow="$WORKFLOW_DST/Contents/document.wflow"
-/usr/bin/sed -i '' "s|__MKCBZ__|${INSTALL_BIN//|/\\|}|g" "$wflow"
+Done. Usage:
+  • Make:    mkcbz <file-or-folder> [more ...]   (right-click -> Quick Actions -> Make CBZ)
+  • Extract: uncbz <file.cbz> [more ...]         (right-click -> Quick Actions -> Extract CBZ)
 
-# Validate the edited plist.
-if ! /usr/bin/plutil -lint "$wflow" >/dev/null; then
-  echo "ERROR: generated workflow plist is invalid." >&2
-  exit 1
-fi
-
-# Register the new service so it appears in Finder immediately.
-/System/Library/CoreServices/pbs -flush >/dev/null 2>&1 || true
-
-echo "Installed Quick Action: $WORKFLOW_DST"
-echo
-echo "Done. Usage:"
-echo "  • Terminal: mkcbz <file-or-folder> [more ...]"
-echo "  • Finder:   right-click an image or folder -> Quick Actions -> Make CBZ"
-echo
-echo "If 'Make CBZ' doesn't appear yet, enable it in"
-echo "System Settings -> Keyboard -> Keyboard Shortcuts -> Services -> Files and Folders."
+If a Quick Action doesn't appear yet, enable it in
+System Settings -> Keyboard -> Keyboard Shortcuts -> Services -> Files and Folders.
+EOF
